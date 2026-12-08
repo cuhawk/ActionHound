@@ -224,4 +224,62 @@ def gitlab_pairs():
     )
 
 
-FIXTURES = (*github_pairs(), *gitlab_pairs())
+def agentic_ci_pairs():
+    yield from pair(
+        "ai-agent-action-untrusted-prompt", WORKFLOW,
+        github(
+            job({"uses": f"anthropics/claude-code-action@{SHA}", "with": {"direct_prompt": f"Review: {PR_TITLE}"}}),
+            event="pull_request_target",
+            permissions={"contents": "write"},
+        ),
+        github(
+            job({"uses": f"anthropics/claude-code-action@{SHA}", "with": {"direct_prompt": "Run the repository lint checklist."}}),
+            event="pull_request",
+            permissions={"contents": "read"},
+        ),
+        "AH020",
+    )
+    yield from pair(
+        "ai-agent-cli-untrusted-env", WORKFLOW,
+        github(
+            job({
+                "env": {"TITLE": PR_TITLE},
+                "run": 'claude -p "Triage $TITLE"',
+            }),
+            event="issues",
+            permissions={"issues": "write"},
+        ),
+        github(
+            job({"run": 'claude -p "Check changelog formatting"'}),
+            event="push",
+            permissions={"contents": "read"},
+        ),
+        "AH020",
+    )
+    yield from pair(
+        "ai-agent-cli-bypass-flag", WORKFLOW,
+        github(job({"run": "claude --dangerously-skip-permissions -p 'fix lint'"})),
+        github(job({"run": "claude --allowedTools Read,Grep -p 'check lint'"})),
+        "AH021",
+    )
+    yield from pair(
+        "ai-agent-action-wildcard-tools", WORKFLOW,
+        github(job({"uses": f"openai/codex-action@{SHA}", "with": {"allowed_tools": "*", "prompt": "audit"}})),
+        github(job({"uses": f"openai/codex-action@{SHA}", "with": {"allowed_tools": "Read,Grep", "prompt": "audit"}})),
+        "AH021",
+    )
+    yield from pair(
+        "mcp-unpinned-npx", WORKFLOW,
+        github(job({"run": "npx -y @modelcontextprotocol/server-filesystem /tmp"})),
+        github(job({"run": "npx -y @modelcontextprotocol/server-filesystem@1.2.3 /tmp"})),
+        "AH022",
+    )
+    yield from pair(
+        "mcp-unpinned-uvx", WORKFLOW,
+        github(job({"run": "uvx mcp-server-git --repository ."})),
+        github(job({"run": "uvx mcp-server-git==2026.1.0 --repository ."})),
+        "AH022",
+    )
+
+
+FIXTURES = (*github_pairs(), *gitlab_pairs(), *agentic_ci_pairs())

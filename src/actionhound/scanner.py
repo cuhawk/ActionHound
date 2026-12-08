@@ -52,8 +52,14 @@ RULES = {
                   "Use a ref-specific cache key and enforce separate trust domains."),
     "AH019": Rule("high", "Secrets available after untrusted checkout",
                   "Run trusted steps with secrets in a separate job that never checks out the PR head."),
-    "AH017": Rule("high", "Merge request job uses shell re-evaluation",
+        "AH017": Rule("high", "Merge request job uses shell re-evaluation",
                   "Treat merge request variables as data and avoid shell re-evaluation."),
+    "AH020": Rule("high", "Untrusted input passed to an AI agent step",
+                  "Keep untrusted issue, PR, or comment data out of AI agent prompts, or run the job without write permissions or secrets."),
+    "AH021": Rule("high", "AI agent runs with unrestricted tool or sandbox bypass flags",
+                  "Remove sandbox or approval bypass flags and restrict allowed tools to an explicit allowlist."),
+    "AH022": Rule("medium", "Unpinned MCP server package executed in CI",
+                  "Pin MCP server packages to an exact immutable version instead of running mutable npx -y or uvx references."),
 }
 
 
@@ -183,6 +189,57 @@ ENV_WRITE = re.compile(
 ARTIFACT_ACTIONS = {"actions/download-artifact", "dawidd6/action-download-artifact"}
 GH_ARTIFACT_DOWNLOAD = re.compile(r"\bgh\s+run\s+download\b")
 API_ARTIFACT_DOWNLOAD = re.compile(r"\bgithub\.(?:rest\.)?actions\.downloadArtifact\s*\(")
+AI_AGENT_ACTIONS = {
+    "anthropics/claude-code-action",
+    "anthropics/claude-code-base-action",
+    "openai/codex-action",
+    "google-github-actions/run-gemini-cli",
+    "github/copilot-action",
+}
+AI_AGENT_CLI = re.compile(
+    r"(?:^|[;&|]\s*|\bnpx\s+(?:-y\s+|--yes\s+)?|\buvx\s+)"
+    r"(?:claude|codex|aider|gemini|openhands)(?:\s|$)",
+    re.I | re.M,
+)
+AI_AGENT_PROMPT_KEYS = {
+    "prompt", "direct_prompt", "direct-prompt", "instructions",
+    "message", "system_prompt", "system-prompt", "task", "args",
+}
+AI_BYPASS_FLAGS = re.compile(
+    r"(?:--dangerously-skip-permissions|--dangerously-bypass-approvals-and-sandbox|"
+    r"""--yolo|--approval-mode[=\s]+yolo|--allowed[-_]?tools[=\s]+["']?\*["']?)""",
+    re.I,
+)
+UNPINNED_MCP_RUN = re.compile(
+    r"(?:\bnpx\s+(?:-y|--yes)\s+|\buvx\s+(?:--from\s+)?)"
+    r"([@A-Za-z0-9_./=-]*(?:mcp|modelcontextprotocol)[@A-Za-z0-9_./=-]*)",
+    re.I,
+)
+SEMVER_PIN = re.compile(r"(?:@|==)\d+\.\d+\.\d+(?:[-+][A-Za-z0-9.-]+)?$")
+
+
+def _has_unpinned_mcp_exec(script: str) -> bool:
+    for line in script.splitlines():
+        if line.lstrip().startswith("#"):
+            continue
+        for match in UNPINNED_MCP_RUN.finditer(line):
+            pkg = match.group(1).strip("\"'")
+            if not SEMVER_PIN.search(pkg):
+                return True
+    return False
+
+
+def _ai_step_has_bypass(step: dict, arguments: dict, values) -> bool:
+    if isinstance(values, str) and AI_BYPASS_FLAGS.search(values):
+        return True
+    for key, val in arguments.items():
+        if isinstance(val, str):
+            if AI_BYPASS_FLAGS.search(val):
+                return True
+            if str(key).lower().replace("-", "_") in {"allowed_tools", "allow_tools"} and val.strip() == "*":
+                return True
+    return False
+
 
 
 def _refs(pattern, value):
@@ -345,9 +402,30 @@ class GitHubScan:
                     emit("AH012", step, "run")
                 if privileged_run and GH_ARTIFACT_DOWNLOAD.search(values):
                     emit("AH011", step, "run")
+                if _has_unpinned_mcp_exec(values):
+                    emit("AH022", step, "run")
+                if AI_AGENT_CLI.search(values):
+                    if (permissions.has_write() or job_has_secrets or has_secrets) and (
+                        _tainted(values, inputs, step_env)
+                        or any(
+                            (power or var).lower() in step_env
+                            for power, var in SHELL_VAR.findall(SINGLE_QUOTED.sub("", EXPRESSION.sub("", values)))
+                        )
+                    ):
+                        emit("AH020", step, "run")
+                    if AI_BYPASS_FLAGS.search(values):
+                        emit("AH021", step, "run")
             if not isinstance(uses, str):
                 continue
             action = uses.partition("@")[0].lower()
+            if action in AI_AGENT_ACTIONS:
+                if (permissions.has_write() or job_has_secrets or has_secrets) and any(
+                    str(k).lower() in AI_AGENT_PROMPT_KEYS and _tainted(v, inputs, step_env)
+                    for k, v in arguments.items()
+                ):
+                    emit("AH020", step, "with" if "with" in step else "uses")
+                if _ai_step_has_bypass(step, arguments, None):
+                    emit("AH021", step, "with" if "with" in step else "uses")
             if _external_uses(uses):
                 general_ref = (step is job_call
                                or action.startswith(("actions/", "github/", "docker://")))

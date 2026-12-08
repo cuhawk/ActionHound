@@ -44,6 +44,9 @@ verification of protection settings or cloud policy are outside its analysis.
 | AH013 | Checkout step lacks `persist-credentials: false` |
 | AH014 | A third-party action step uses a mutable reference |
 | AH015 | `id-token: write` is granted outside a verified, job-level environment scope |
+| AH020 | Untrusted PR, issue, or comment input passed to a privileged AI agent step |
+| AH021 | AI agent step enables sandbox, approval, or wildcard tool bypass flags |
+| AH022 | Mutable MCP server package invoked via `npx -y` or `uvx` without an exact version pin |
 
 AH003 covers mutable GitHub-maintained actions, external reusable workflows,
 and Docker action images. AH007 continues to cover other cross-workflow
@@ -88,6 +91,6 @@ semgrep --metrics=off --test rules/semgrep
 The YAML files under `examples/vulnerable_workflows/` are static fixtures.
 
 On the [labeled benchmark corpus](benchmarks/RESULTS.md), ActionHound measured
-100% precision and recall across 64 synthetic fixtures, with 0 findings on
-the 32 hardened fixtures and a median scan time of 0.809 ms per workflow.
-All 64 reports validated against the SARIF 2.1.0 schema.
+100% precision and recall across 76 synthetic fixtures, with 0 findings on
+the 38 hardened fixtures and sub-millisecond median scan latency per workflow.
+All 76 reports validated against the SARIF 2.1.0 schema.
